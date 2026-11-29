@@ -44,11 +44,11 @@ h3{font-size:15px}.log{height:310px;overflow:auto;border:1px solid #e7ebf3;borde
 <label>App Password<input id="appPassword" type="password" required autocomplete="new-password"></label>
 <label>Reference Prefix<input id="refPrefix" maxlength="20" value="REF" placeholder="REF"></label>
 </div>
-<label>Email Subject<input id="subject" required maxlength="250" placeholder="Quick note ({{ref_code}})"></label>
+<label>Email Subject<input id="subject" required maxlength="250" placeholder="{Quick note|Hello} ({{ref_code}})"></label>
 <div class="ref-box">
-<strong>Unique Reference Code:</strong> Use <code>{{ref_code}}</code> in your subject or body — a unique code (e.g. <code id="refPreview">REF-8A4F2C19</code>) is automatically attached to every email. Also supports <code>{{name}}</code> and <code>{{email}}</code>.
+<strong>Unique Reference Code:</strong> Use <code>{{ref_code}}</code> in your subject or body — a unique code (e.g. <code id="refPreview">REF-8A4F2C19</code>) is automatically attached to every email. Also supports <code>{{name}}</code>, <code>{{email}}</code>, and Spintax like <code>{Hi|Hello}</code>.
 </div>
-<label>Message body<textarea id="body" rows="9" required placeholder="Hi {{name}},&#10;&#10;Write your message here.&#10;&#10;Reference ID: {{ref_code}}"></textarea></label>
+<label>Message body<textarea id="body" rows="9" required placeholder="{Hi|Hello} {{name}},&#10;&#10;Write your message here.&#10;&#10;Reference ID: {{ref_code}}"></textarea></label>
 <label class="check"><input id="isHtml" type="checkbox"> Message body is HTML</label>
 <p class="muted">Send only to recipients who agreed to receive your email.</p>
 <div class="actions"><button id="sendBtn" class="btn primary" type="submit">Send All</button><button id="stopBtn" class="btn secondary" type="button" disabled>Stop UI Updates</button></div>

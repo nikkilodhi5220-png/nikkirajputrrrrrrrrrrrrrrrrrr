@@ -5,7 +5,6 @@ import json
 import hmac
 import html
 import time
-import uuid
 import smtplib
 import random
 import urllib.request
@@ -110,12 +109,7 @@ def apply_spintax(text):
     return result
 
 
-def generate_ref_code(prefix="REF"):
-    safe_prefix = re.sub(r"[^A-Za-z0-9-]", "", clean(prefix, 20)) or "REF"
-    return f"{safe_prefix}-{uuid.uuid4().hex[:8].upper()}"
-
-
-def normalize_recipient(item, ref_prefix="REF"):
+def normalize_recipient(item):
     if isinstance(item, str):
         item = {"email": item}
     if not isinstance(item, dict):
@@ -124,7 +118,7 @@ def normalize_recipient(item, ref_prefix="REF"):
     if not valid_email(addr):
         return None
     out = {"email": addr}
-    for k in ("name", "hi", "hello", "thanks", "ref_code"):
+    for k in ("name", "hi", "hello", "thanks"):
         out[k] = clean(item.get(k, ""), 150)
     if not out["name"]:
         out["name"] = addr.split("@")[0]
@@ -134,14 +128,12 @@ def normalize_recipient(item, ref_prefix="REF"):
         out["hello"] = "Hello"
     if not out["thanks"]:
         out["thanks"] = "Thanks"
-    if not out["ref_code"]:
-        out["ref_code"] = generate_ref_code(ref_prefix)
     return out
 
 
 def personalize(v, r):
     res = apply_spintax(str(v or ""))
-    for k in ("hi", "hello", "thanks", "name", "email", "ref_code"):
+    for k in ("hi", "hello", "thanks", "name", "email"):
         res = res.replace("{{" + k + "}}", r.get(k, ""))
     return res
 
@@ -288,7 +280,6 @@ def send_batch():
     subject = clean(data.get("subject", ""), 250)
     body = str(data.get("body", ""))
     is_html = data.get("is_html") is True
-    ref_prefix = clean(data.get("ref_prefix", "REF"), 20) or "REF"
     incoming = data.get("recipients", [])
     use_resend = bool(RESEND_API_KEY and FROM_EMAIL)
 
@@ -305,7 +296,7 @@ def send_batch():
 
     recipients, seen, invalid = [], set(), 0
     for item in incoming:
-        r = normalize_recipient(item, ref_prefix=ref_prefix)
+        r = normalize_recipient(item)
         if not r:
             invalid += 1
         elif r["email"] not in seen:
@@ -368,7 +359,6 @@ def send_batch():
                         item = {
                             "type": "progress",
                             "recipient": r["email"],
-                            "ref_code": r["ref_code"],
                             "result": "sent",
                         }
                     except Exception as exc:
@@ -376,7 +366,6 @@ def send_batch():
                         item = {
                             "type": "progress",
                             "recipient": r["email"],
-                            "ref_code": r["ref_code"],
                             "result": "failed",
                             "error": str(exc)[:250],
                         }

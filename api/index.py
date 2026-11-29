@@ -7,7 +7,6 @@ import html
 import time
 import smtplib
 import random
-import threading
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -66,11 +65,6 @@ EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
 )
 SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
-DANGEROUS_TAG_RE = re.compile(
-    r"(?is)<\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*>.*?<\s*/\s*\1\s*>|<\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*/?\s*>"
-)
-EVENT_ATTR_RE = re.compile(r"""(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
-JS_URI_RE = re.compile(r"""(?i)(href|src)\s*=\s*["']?\s*javascript:[^"'>\s]*["']?""")
 
 
 def clean(v, limit=250):
@@ -93,16 +87,8 @@ def event_line(d):
     return json.dumps(d, ensure_ascii=False) + "\n"
 
 
-def sanitize_html(raw_html):
-    cleaned = DANGEROUS_TAG_RE.sub("", str(raw_html or ""))
-    cleaned = EVENT_ATTR_RE.sub("", cleaned)
-    cleaned = JS_URI_RE.sub(r'\1="#"', cleaned)
-    return cleaned.strip()
-
-
 def html_to_text(v):
-    v = sanitize_html(v)
-    v = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", v)
+    v = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", str(v or ""))
     v = re.sub(r"(?i)</\s*(p|div|li|h[1-6])\s*>", "\n", v)
     v = re.sub(r"<[^>]*>", " ", v)
     v = html.unescape(v)
@@ -120,7 +106,7 @@ def apply_spintax(text):
         choices = [c.strip() for c in match.group(1).split("|")]
         picked = random.choice(choices) if choices else ""
         result = result[: match.start()] + picked + result[match.end() :]
-    return result.replace("{", "").replace("}", "")
+    return result
 
 
 def normalize_recipient(item):
@@ -145,19 +131,16 @@ def normalize_recipient(item):
     return out
 
 
-def personalize(v, r, is_html=False):
+def personalize(v, r):
     res = apply_spintax(str(v or ""))
     for k in ("hi", "hello", "thanks", "name", "email"):
-        val = r.get(k, "")
-        if is_html and k in ("name", "hi", "hello", "thanks"):
-            val = html.escape(val)
-        res = res.replace("{{" + k + "}}", val)
-    return sanitize_html(res) if is_html else res
+        res = res.replace("{{" + k + "}}", r.get(k, ""))
+    return res
 
 
 def send_via_resend(to_email, sender_name, subject, body, is_html, r):
-    rendered_subject = clean(personalize(subject, r, is_html=False), 250)
-    rendered_body = personalize(body, r, is_html=is_html)
+    rendered_subject = clean(personalize(subject, r), 250)
+    rendered_body = personalize(body, r)
     payload = {
         "from": f"{clean(sender_name, 100)} <{FROM_EMAIL}>",
         "to": [to_email],
@@ -180,24 +163,28 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
         with urllib.request.urlopen(req, timeout=20) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Resend delivery failed (HTTP {e.code}).")
+        try:
+            detail = e.read().decode("utf-8")[:300]
+        except Exception:
+            detail = str(e)
+        raise RuntimeError(f"Resend error {e.code}: {detail}")
 
 
 def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
-    time.sleep(random.uniform(0.35, 0.85))
+    time.sleep(random.uniform(0.3, 0.8))
     gmail_clean = gmail.strip().lower()
     domain = gmail_clean.split("@", 1)[1] if "@" in gmail_clean else "gmail.com"
     clean_pass = re.sub(r"\s+", "", str(password or ""))
 
     msg = EmailMessage()
-    msg["Subject"] = clean(personalize(subject, r, is_html=False), 250)
+    msg["Subject"] = clean(personalize(subject, r), 250)
     msg["From"] = formataddr((clean(sender_name, 200), gmail_clean))
     msg["To"] = r["email"]
     msg["Reply-To"] = gmail_clean
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=domain)
 
-    content = personalize(body, r, is_html=is_html)
+    content = personalize(body, r)
     if is_html:
         msg.set_content(html_to_text(content) or "Please view in an HTML-capable email client.")
         msg.add_alternative(content, subtype="html")
@@ -323,10 +310,7 @@ def send_batch():
 
     @stream_with_context
     def generate():
-        lock = threading.Lock()
-        total = len(recipients)
-        state = {"sent": 0, "failed": 0}
-
+        total, sent, failed = len(recipients), 0, 0
         yield event_line(
             {
                 "type": "start",
@@ -371,19 +355,51 @@ def send_batch():
                     r = jobs[future]
                     try:
                         future.result()
-                        with lock:
-                            state["sent"] += 1
-                            sent_now = state["sent"]
-                            failed_now = state["failed"]
+                        sent += 1
                         item = {
                             "type": "progress",
                             "recipient": r["email"],
                             "result": "sent",
                         }
                     except Exception as exc:
-                        with lock:
-                            state["failed"] += 1
-                            sent_now = state["sent"]
-                            failed_now = state["failed"]
+                        failed += 1
                         item = {
-                            "type": "
+                            "type": "progress",
+                            "recipient": r["email"],
+                            "result": "failed",
+                            "error": str(exc)[:250],
+                        }
+                    item.update(
+                        {
+                            "total": total,
+                            "sent": sent,
+                            "failed": failed,
+                            "remaining": total - sent - failed,
+                        }
+                    )
+                    yield event_line(item)
+        except Exception as exc:
+            yield event_line({"type": "error", "message": f"Error: {str(exc)[:250]}"})
+            return
+
+        yield event_line(
+            {
+                "type": "complete",
+                "success": failed == 0,
+                "message": "Batch sending finished.",
+                "total": total,
+                "sent": sent,
+                "failed": failed,
+                "remaining": 0,
+            }
+        )
+
+    resp = Response(generate(), content_type="application/x-ndjson; charset=utf-8")
+    resp.headers["Cache-Control"] = "no-store, no-cache, no-transform"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)

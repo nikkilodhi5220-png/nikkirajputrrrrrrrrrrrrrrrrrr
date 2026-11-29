@@ -59,12 +59,13 @@ app.config.update(
 
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465
-SMTP_TIMEOUT = 30
+SMTP_TIMEOUT = 25
 MAX_RECIPIENTS = 25
-MAX_WORKERS = 3
+MAX_WORKERS = 2
 EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
 )
+SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
 
 
 def clean(v, limit=250):
@@ -91,7 +92,22 @@ def html_to_text(v):
     v = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", str(v or ""))
     v = re.sub(r"(?i)</\s*(p|div|li|h[1-6])\s*>", "\n", v)
     v = re.sub(r"<[^>]*>", " ", v)
-    return re.sub(r"\n{3,}", "\n\n", html.unescape(v)).strip()
+    v = html.unescape(v)
+    v = re.sub(r"[ \t]+", " ", v)
+    v = re.sub(r"\n{3,}", "\n\n", v)
+    return v.strip()
+
+
+def apply_spintax(text):
+    result = str(text or "")
+    for _ in range(40):
+        match = SPINTAX_RE.search(result)
+        if not match:
+            break
+        choices = [c.strip() for c in match.group(1).split("|")]
+        picked = random.choice(choices) if choices else ""
+        result = result[: match.start()] + picked + result[match.end() :]
+    return result
 
 
 def generate_ref_code(prefix="REF"):
@@ -124,7 +140,7 @@ def normalize_recipient(item, ref_prefix="REF"):
 
 
 def personalize(v, r):
-    res = str(v or "")
+    res = apply_spintax(str(v or ""))
     for k in ("hi", "hello", "thanks", "name", "email", "ref_code"):
         res = res.replace("{{" + k + "}}", r.get(k, ""))
     return res
@@ -163,15 +179,18 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
 
 
 def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
-    time.sleep(random.uniform(0.4, 0.9))
+    time.sleep(random.uniform(0.3, 0.8))
+    gmail_clean = gmail.strip().lower()
+    domain = gmail_clean.split("@", 1)[1] if "@" in gmail_clean else "gmail.com"
+    clean_pass = re.sub(r"\s+", "", str(password or ""))
+
     msg = EmailMessage()
     msg["Subject"] = clean(personalize(subject, r), 250)
-    msg["From"] = formataddr((clean(sender_name, 200), gmail))
+    msg["From"] = formataddr((clean(sender_name, 200), gmail_clean))
     msg["To"] = r["email"]
-    msg["Reply-To"] = gmail
+    msg["Reply-To"] = gmail_clean
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain="gmail.com")
-    msg["X-Reference-ID"] = r["ref_code"]
+    msg["Message-ID"] = make_msgid(domain=domain)
 
     content = personalize(body, r)
     if is_html:
@@ -183,8 +202,8 @@ def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
     ctx = ssl.create_default_context()
     with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ctx, timeout=SMTP_TIMEOUT) as smtp:
         smtp.ehlo()
-        smtp.login(gmail, re.sub(r"\s+", "", password))
-        refused = smtp.send_message(msg, from_addr=gmail, to_addrs=[r["email"]])
+        smtp.login(gmail_clean, clean_pass)
+        refused = smtp.send_message(msg, from_addr=gmail_clean, to_addrs=[r["email"]])
         if refused:
             raise smtplib.SMTPRecipientsRefused(refused)
     return True

@@ -1,3 +1,4 @@
+```python
 import os
 import re
 import ssl
@@ -319,5 +320,3 @@ def send_batch():
         return error("Please confirm recipient consent before sending.")
     if not sender_name:
         return error("Sender name is required.")
-    if not subject or not body:
-        return error("Subject and message body are required.")

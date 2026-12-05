@@ -1,4 +1,3 @@
-```python
 import os
 import re
 import ssl
@@ -126,6 +125,7 @@ def normalize_recipient(item):
     addr = str(item.get("email", "")).strip().lower()
     if not valid_email(addr):
         return None
+    local_part, _, _ = addr.partition("@")
     out = {
         "email": addr,
         "ref_code": generate_ref_code(),
@@ -133,7 +133,7 @@ def normalize_recipient(item):
     for k in ("name", "hi", "hello", "thanks"):
         out[k] = clean(item.get(k, ""), 150)
     if not out["name"]:
-        out["name"] = addr.split("@")[0]
+        out["name"] = local_part
     if not out["hi"]:
         out["hi"] = "Hi"
     if not out["hello"]:
@@ -203,7 +203,8 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
 def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
     time.sleep(random.uniform(0.6, 1.4))
     gmail_clean = gmail.strip().lower()
-    domain = gmail_clean.split("@", 1)[1] if "@" in gmail_clean else "gmail.com"
+    _, _, domain_part = gmail_clean.partition("@")
+    domain = domain_part or "gmail.com"
     clean_pass = re.sub(r"\s+", "", str(password or ""))
 
     msg = EmailMessage()
@@ -320,3 +321,4 @@ def send_batch():
         return error("Please confirm recipient consent before sending.")
     if not sender_name:
         return error("Sender name is required.")
+    if not subject or not body:

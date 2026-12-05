@@ -1,3 +1,5 @@
+*(Isme `new Array()` aur `.at(0)` / `.at(1)` use kiya gaya hai taaki JavaScript mein koi syntax error na aaye)*
+
 ```html
 <!doctype html>
 <html lang="en">
@@ -166,5 +168,3 @@ $("sendForm").addEventListener("submit", async ev => {
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: "Request failed." }));
-      if (err.login_required) {

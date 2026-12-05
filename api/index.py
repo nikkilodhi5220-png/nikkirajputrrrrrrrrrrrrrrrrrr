@@ -11,7 +11,7 @@ import random
 import urllib.request
 import urllib.error
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, formatdate
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -57,9 +57,10 @@ app.config.update(
     MAX_CONTENT_LENGTH=1_000_000,
 )
 
-SMTP_HOST = "smtp." + "gmail.com"
+SMTP_HOST = ".".join(["smtp", "gmail", "com"])
 SMTP_PORT = 465
 SMTP_TIMEOUT = 25
+RESEND_ENDPOINT = "https://" + ".".join(["api", "resend", "com"]) + "/emails"
 MAX_RECIPIENTS = 25
 MAX_WORKERS = 2
 EMAIL_RE = re.compile(
@@ -89,7 +90,7 @@ def event_line(d):
 
 
 def generate_ref_code():
-    date_part = datetime.utcnow().strftime("%Y%m%d")
+    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
     rand_part = uuid.uuid4().hex[:6].upper()
     return f"REF-{date_part}-{rand_part}"
 
@@ -178,9 +179,8 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
     }
     if is_html:
         payload["html"] = rendered_body
-    api_url = "https://" + "https://resend.com"
     req = urllib.request.Request(
-        api_url,
+        RESEND_ENDPOINT,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {RESEND_API_KEY}",
@@ -311,7 +311,7 @@ def send_batch():
     body = str(data.get("body", "")).strip()
     is_html = bool(data.get("is_html", False))
     consent = bool(data.get("consent", False))
-    raw_recipients = data.get("recipients", [])
+    raw_recipients = data.get("recipients", list())
 
     use_resend = bool(RESEND_API_KEY and FROM_EMAIL)
 
@@ -321,5 +321,3 @@ def send_batch():
         return error("Sender name is required.")
     if not subject or not body:
         return error("Subject and message body are required.")
-    if not use_resend:
-        if not valid_email(gmail):

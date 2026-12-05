@@ -79,14 +79,14 @@ fetch("/health").then(r => r.json()).then(d => {
 
 function parseRecipients() {
   const lines = $("recipients").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const out = new Array();
+  const out = [];
   for (const line of lines) {
     if (line.includes(",")) {
       const parts = line.split(",").map(p => p.trim()).filter(Boolean);
-      if (parts.length >= 2 && parts.at(0).includes("@")) {
+      if (parts.length >= 2 && parts[0].includes("@")) {
         out.push({
-          email: parts.at(0),
-          name: parts.at(1)
+          email: parts[0],
+          name: parts[1]
         });
         continue;
       }
@@ -121,6 +121,27 @@ function updateCounts(e) {
   $("progressBar").style.width = (total ? Math.min(100, done / total * 100) : 0) + "%";
 }
 
+function handleEvent(e) {
+  if (stopUi) return;
+  updateCounts(e);
+  if (e.type === "start") {
+    $("statePill").textContent = "Sending";
+    $("status").textContent = "Sending started.";
+    logLine(`Started ${e.total} recipient(s).`);
+  } else if (e.type === "progress") {
+    const ok = e.result === "sent";
+    const refTag = e.ref_code ? ` [${e.ref_code}]` : "";
+    logLine(`${ok ? "Accepted" : "Failed"}: ${e.recipient || "Recipient"}${refTag}${e.error ? " — " + e.error : ""}`, ok ? "success" : "failure");
+  } else if (e.type === "complete") {
+    $("statePill").textContent = "Finished";
+    $("status").textContent = `Finished: ${e.sent} accepted, ${e.failed} failed.`;
+    logLine($("status").textContent);
+  } else if (e.type === "error") {
+    $("status").textContent = e.message || "Sending failed.";
+    logLine($("status").textContent, "failure");
+  }
+}
+
 $("stopBtn").addEventListener("click", () => {
   stopUi = true;
   if (controller) controller.abort();
@@ -132,7 +153,9 @@ $("stopBtn").addEventListener("click", () => {
 
 $("sendForm").addEventListener("submit", async ev => {
   ev.preventDefault();
+  if (controller) return;
   const recipients = parseRecipients();
+  refreshCount();
   if (!recipients.length) {
     $("status").textContent = "Please add at least one recipient.";
     return;
@@ -165,3 +188,37 @@ $("sendForm").addEventListener("submit", async ev => {
     });
 
     if (!res.ok) {
+      let message = `Request failed (${res.status}).`;
+      try { const d = await res.json(); message = d.message || d.error || message; } catch {}
+      throw new Error(message);
+    }
+    if (!res.body) throw new Error("Streaming response unavailable.");
+
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const rows = buffer.split("\n");
+      buffer = rows.pop();
+      for (const row of rows) {
+        if (row.trim()) try { handleEvent(JSON.parse(row)); } catch {}
+      }
+    }
+    if (buffer.trim()) try { handleEvent(JSON.parse(buffer)); } catch {}
+  } catch (err) {
+    if (!stopUi) {
+      $("status").textContent = err.name === "AbortError" ? "Browser request cancelled; some emails may already have been sent." : (err.message || "Sending failed.");
+      logLine($("status").textContent, "failure");
+      $("statePill").textContent = "Stopped";
+    }
+  } finally {
+    controller = null;
+    $("sendBtn").disabled = false;
+    $("stopBtn").disabled = true;
+  }
+});
+})();
+</script>
+</body></html>

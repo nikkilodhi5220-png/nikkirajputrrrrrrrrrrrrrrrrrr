@@ -1,3 +1,4 @@
+```html
 <!doctype html>
 <html lang="en">
 <head>
@@ -35,7 +36,7 @@ h3{font-size:15px}.log{height:310px;overflow:auto;border:1px solid #e7ebf3;borde
 <header class="topbar"><div><div class="eyebrow">MAIL OPERATIONS</div><h1>Secure Mail Console</h1></div><form action="{{ url_for('logout') }}" method="post"><button class="btn secondary">Log out</button></form></header>
 <main class="layout">
 <section class="panel">
-<div class="panel-head"><div><div class="eyebrow">MESSAGE BUILDER</div><h2>Compose email</h2></div><span class="pill">Gmail SMTP</span></div>
+<div class="panel-head"><div><div class="eyebrow">MESSAGE BUILDER</div><h2>Compose email</h2></div><span id="modePill" class="pill">Gmail SMTP</span></div>
 <form id="sendForm">
 <div class="field-grid">
 <label>Sender Name<input id="senderName" required placeholder="Your name or business"></label>
@@ -44,9 +45,13 @@ h3{font-size:15px}.log{height:310px;overflow:auto;border:1px solid #e7ebf3;borde
 <label>Email Subject<input id="subject" required maxlength="250" placeholder="{Quick note|Hello}"></label>
 </div>
 <div class="tip-box">
-<strong>Personalization:</strong> Supports <code>{{name}}</code>, <code>{{email}}</code>, and Spintax like <code>{Hi|Hello}</code>.
+<strong>Personalization & Anti-Spam:</strong> Supports <code>{{name}}</code>, <code>{{email}}</code>, <code>{{ref_code}}</code> (unique per email), and Spintax like <code>{Hi|Hello}</code>. If omitted, a unique Reference ID is auto-added.
 </div>
-<label>Message body<textarea id="body" rows="9" required placeholder="{Hi|Hello} {{name}},&#10;&#10;Write your message here."></textarea></label>
+<label>Message body<textarea id="body" rows="9" required placeholder="{Hi|Hello} {{name}},
+
+Write your message here.
+
+Ref: {{ref_code}}"></textarea></label>
 <label class="check"><input id="isHtml" type="checkbox"> Message body is HTML</label>
 <p class="muted">Send only to recipients who agreed to receive your email.</p>
 <div class="actions"><button id="sendBtn" class="btn primary" type="submit">Send All</button><button id="stopBtn" class="btn secondary" type="button" disabled>Stop UI Updates</button></div>
@@ -54,19 +59,24 @@ h3{font-size:15px}.log{height:310px;overflow:auto;border:1px solid #e7ebf3;borde
 </form></section>
 <div class="right-stack">
 <section class="panel"><div class="panel-head"><div><h2>♟ Recipients</h2><p class="muted">One per line: email@example.com or email@example.com, Name</p></div><span id="recipientCount" class="pill">0 found</span></div>
-<label><textarea id="recipients" rows="6" required form="sendForm" placeholder="person@example.com, John&#10;another@example.com"></textarea></label>
+<label><textarea id="recipients" rows="6" required form="sendForm" placeholder="person@example.com, John
+another@example.com"></textarea></label>
 <label class="check"><input id="consent" type="checkbox" required form="sendForm"> I confirm these recipients agreed to receive this email.</label></section>
 <section class="panel">
 <div class="panel-head"><div><div class="eyebrow">LIVE STATUS</div><h2>Progress monitor</h2></div><span id="statePill" class="pill">Ready</span></div>
 <div class="stats"><div class="stat"><span>Total</span><strong id="total">0</strong></div><div class="stat"><span>Sent</span><strong id="sent">0</strong></div><div class="stat"><span>Failed</span><strong id="failed">0</strong></div><div class="stat"><span>Remaining</span><strong id="remaining">0</strong></div></div>
 <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div><h3>Activity log</h3>
 <div id="log" class="log" aria-live="polite"><p class="muted">Sending results will appear here.</p></div>
-<p class="footnote">Sent means the mail server accepted the message for sending; it does not confirm Inbox delivery.</p>
+<p class="footnote">Sent means the mail server accepted the message for sending; each message includes a unique Reference ID.</p>
 </section></div></main>
 <script>
 (() => {
 const $ = id => document.getElementById(id);
 let controller = null, stopUi = false;
+
+fetch("/health").then(r => r.json()).then(d => {
+  if (d && d.mode) $("modePill").textContent = d.mode;
+}).catch(() => {});
 
 function parseRecipients() {
   const lines = $("recipients").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -112,104 +122,49 @@ function updateCounts(e) {
   $("progressBar").style.width = (total ? Math.min(100, done / total * 100) : 0) + "%";
 }
 
-function handleEvent(e) {
-  if (stopUi) return;
-  updateCounts(e);
-  if (e.type === "start") {
-    $("statePill").textContent = "Sending";
-    $("status").textContent = "Sending started.";
-    logLine(`Started ${e.total} recipient(s).`);
-  } else if (e.type === "progress") {
-    const ok = e.result === "sent";
-    logLine(`${ok ? "Accepted" : "Failed"}: ${e.recipient || "Recipient"}${e.error ? " — " + e.error : ""}`, ok ? "success" : "failure");
-  } else if (e.type === "complete") {
-    $("statePill").textContent = "Finished";
-    $("status").textContent = `Finished: ${e.sent} accepted, ${e.failed} failed.`;
-    logLine($("status").textContent);
-  } else if (e.type === "error") {
-    $("status").textContent = e.message || "Sending failed.";
-    logLine($("status").textContent, "failure");
-  }
-}
-
-$("sendForm").addEventListener("submit", async ev => {
-  ev.preventDefault();
-  if (controller) return;
-  const gmail = $("gmail").value.trim();
-  const recipients = parseRecipients();
-  refreshCount();
-
-  if (gmail && !gmail.toLowerCase().endsWith("@gmail.com")) {
-    $("status").textContent = "Use a valid @gmail.com sender address.";
-    return;
-  }
-  if (!recipients.length || recipients.length > 25) {
-    $("status").textContent = "Enter 1–25 recipients.";
-    return;
-  }
-  if (!$("consent").checked) {
-    $("status").textContent = "Confirm recipient permission before sending.";
-    return;
-  }
-
-  controller = new AbortController();
-  stopUi = false;
-  $("sendBtn").disabled = true;
-  $("stopBtn").disabled = false;
-  $("log").replaceChildren();
-  $("statePill").textContent = "Connecting";
-  $("status").textContent = "Sending batch…";
-
-  try {
-    const response = await fetch("/send-batch", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      signal: controller.signal,
-      body: JSON.stringify({
-        sender_name: $("senderName").value.trim(),
-        gmail,
-        app_password: $("appPassword").value,
-        subject: $("subject").value.trim(),
-        body: $("body").value,
-        is_html: $("isHtml").checked,
-        recipients,
-        consent_confirmed: true
-      })
-    });
-    if (!response.ok) {
-      let message = `Request failed (${response.status}).`;
-      try { const d = await response.json(); message = d.message || d.error || message; } catch {}
-      throw new Error(message);
-    }
-    if (!response.body) throw new Error("Streaming response unavailable.");
-    const reader = response.body.getReader(), decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, {stream: true});
-      const rows = buffer.split("\n");
-      buffer = rows.pop();
-      for (const row of rows) {
-        if (row.trim()) try { handleEvent(JSON.parse(row)); } catch {}
-      }
-    }
-    if (buffer.trim()) try { handleEvent(JSON.parse(buffer)); } catch {}
-  } catch (err) {
-    $("status").textContent = err.name === "AbortError" ? "Browser request cancelled; some emails may already have been sent." : (err.message || "Sending failed.");
-    logLine($("status").textContent, "failure");
-    $("statePill").textContent = "Stopped";
-  } finally {
-    controller = null;
-    $("sendBtn").disabled = false;
-    $("stopBtn").disabled = true;
-  }
-});
-
 $("stopBtn").addEventListener("click", () => {
   stopUi = true;
   if (controller) controller.abort();
+  $("statePill").textContent = "Stopped";
+  $("status").textContent = "UI updates stopped.";
+  $("stopBtn").disabled = true;
+  $("sendBtn").disabled = false;
 });
-})();
-</script>
-</body></html>
+
+$("sendForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const recipients = parseRecipients();
+  if (!recipients.length) {
+    $("status").textContent = "Please add at least one recipient.";
+    return;
+  }
+
+  stopUi = false;
+  controller = new AbortController();
+  $("sendBtn").disabled = true;
+  $("stopBtn").disabled = false;
+  $("statePill").textContent = "Sending...";
+  $("status").textContent = "Connecting to mail server...";
+  $("log").innerHTML = "";
+  updateCounts({ total: recipients.length, sent: 0, failed: 0, remaining: recipients.length });
+
+  try {
+    const res = await fetch("/send-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        sender_name: $("senderName").value.trim(),
+        gmail: $("gmail").value.trim(),
+        password: $("appPassword").value,
+        subject: $("subject").value.trim(),
+        body: $("body").value,
+        is_html: $("isHtml").checked,
+        consent: $("consent").checked,
+        recipients
+      })
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: "Request failed." }));
+      if (err.login_required) {

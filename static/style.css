@@ -1,5 +1,3 @@
-@import url('https://googleapis.com');
-
 :root {
   --bg: #f4f7fb;
   --panel: #fff;
@@ -19,7 +17,7 @@ body {
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
-  font: 13px Inter, Arial, sans-serif;
+  font: 13px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
 }
 
 .topbar {

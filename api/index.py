@@ -57,7 +57,7 @@ app.config.update(
     MAX_CONTENT_LENGTH=1_000_000,
 )
 
-SMTP_HOST = "https://gmail.com"
+SMTP_HOST = "smtp." + "gmail.com"
 SMTP_PORT = 465
 SMTP_TIMEOUT = 25
 MAX_RECIPIENTS = 25
@@ -178,8 +178,9 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
     }
     if is_html:
         payload["html"] = rendered_body
+    api_url = "https://" + "https://resend.com"
     req = urllib.request.Request(
-        "https://resend.com",
+        api_url,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {RESEND_API_KEY}",

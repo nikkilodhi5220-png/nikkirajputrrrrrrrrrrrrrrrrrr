@@ -10,7 +10,7 @@
   --orange: #f59e0b;
 }
 
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 
 body {
   margin: 0;

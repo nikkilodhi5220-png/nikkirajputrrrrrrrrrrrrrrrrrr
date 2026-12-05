@@ -80,14 +80,14 @@ fetch("/health").then(r => r.json()).then(d => {
 
 function parseRecipients() {
   const lines = $("recipients").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const out = [];
+  const out = new Array();
   for (const line of lines) {
     if (line.includes(",")) {
       const parts = line.split(",").map(p => p.trim()).filter(Boolean);
-      if (parts.length >= 2 && parts[0].includes("@")) {
+      if (parts.length >= 2 && parts.at(0).includes("@")) {
         out.push({
-          email: parts[0],
-          name: parts[1]
+          email: parts.at(0),
+          name: parts.at(1)
         });
         continue;
       }

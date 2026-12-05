@@ -5,12 +5,13 @@ import json
 import hmac
 import html
 import time
+import uuid
 import smtplib
 import random
 import urllib.request
 import urllib.error
 from pathlib import Path
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, formatdate
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -56,7 +57,7 @@ app.config.update(
     MAX_CONTENT_LENGTH=1_000_000,
 )
 
-SMTP_HOST = "smtp.gmail.com"
+SMTP_HOST = "https://gmail.com"
 SMTP_PORT = 465
 SMTP_TIMEOUT = 25
 MAX_RECIPIENTS = 25
@@ -85,6 +86,12 @@ def error(msg, status=400):
 
 def event_line(d):
     return json.dumps(d, ensure_ascii=False) + "\n"
+
+
+def generate_ref_code():
+    date_part = datetime.utcnow().strftime("%Y%m%d")
+    rand_part = uuid.uuid4().hex[:6].upper()
+    return f"REF-{date_part}-{rand_part}"
 
 
 def html_to_text(v):
@@ -117,7 +124,10 @@ def normalize_recipient(item):
     addr = str(item.get("email", "")).strip().lower()
     if not valid_email(addr):
         return None
-    out = {"email": addr}
+    out = {
+        "email": addr,
+        "ref_code": generate_ref_code(),
+    }
     for k in ("name", "hi", "hello", "thanks"):
         out[k] = clean(item.get(k, ""), 150)
     if not out["name"]:
@@ -133,25 +143,43 @@ def normalize_recipient(item):
 
 def personalize(v, r):
     res = apply_spintax(str(v or ""))
-    for k in ("hi", "hello", "thanks", "name", "email"):
+    for k in ("hi", "hello", "thanks", "name", "email", "ref_code"):
         res = res.replace("{{" + k + "}}", r.get(k, ""))
     return res
 
 
+def append_ref_footer(body, is_html, ref_code, raw_template):
+    if "{{ref_code}}" in str(raw_template or ""):
+        return body
+    if is_html:
+        footer = (
+            f'<div style="margin-top:20px;padding-top:10px;border-top:1px solid #eeeeee;'
+            f'font-size:11px;color:#888888;font-family:Arial,sans-serif;">'
+            f'Reference ID: <strong>{ref_code}</strong></div>'
+        )
+        if "</body>" in body.lower():
+            return re.sub(r"(?i)</body>", footer + "</body>", body, count=1)
+        return body + "\n" + footer
+    return f"{body.rstrip()}\n\n---\nReference ID: {ref_code}"
+
+
 def send_via_resend(to_email, sender_name, subject, body, is_html, r):
     rendered_subject = clean(personalize(subject, r), 250)
-    rendered_body = personalize(body, r)
+    rendered_body = append_ref_footer(personalize(body, r), is_html, r["ref_code"], body)
     payload = {
         "from": f"{clean(sender_name, 100)} <{FROM_EMAIL}>",
         "to": [to_email],
         "reply_to": FROM_EMAIL,
         "subject": rendered_subject,
         "text": html_to_text(rendered_body) if is_html else rendered_body,
+        "headers": {
+            "X-Entity-Ref-ID": r["ref_code"],
+        },
     }
     if is_html:
         payload["html"] = rendered_body
     req = urllib.request.Request(
-        "https://api.resend.com/emails",
+        "https://resend.com",
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {RESEND_API_KEY}",
@@ -171,7 +199,7 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
 
 
 def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
-    time.sleep(random.uniform(0.3, 0.8))
+    time.sleep(random.uniform(0.6, 1.4))
     gmail_clean = gmail.strip().lower()
     domain = gmail_clean.split("@", 1)[1] if "@" in gmail_clean else "gmail.com"
     clean_pass = re.sub(r"\s+", "", str(password or ""))
@@ -183,8 +211,9 @@ def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
     msg["Reply-To"] = gmail_clean
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=domain)
+    msg["X-Entity-Ref-ID"] = r["ref_code"]
 
-    content = personalize(body, r)
+    content = append_ref_footer(personalize(body, r), is_html, r["ref_code"], body)
     if is_html:
         msg.set_content(html_to_text(content) or "Please view in an HTML-capable email client.")
         msg.add_alternative(content, subtype="html")
@@ -276,130 +305,20 @@ def send_batch():
 
     sender_name = clean(data.get("sender_name", ""))
     gmail = clean(data.get("gmail", ""), 254).lower()
-    password = str(data.get("app_password", "")).strip()
+    password = str(data.get("password", "")).strip()
     subject = clean(data.get("subject", ""), 250)
-    body = str(data.get("body", ""))
-    is_html = data.get("is_html") is True
-    incoming = data.get("recipients", [])
+    body = str(data.get("body", "")).strip()
+    is_html = bool(data.get("is_html", False))
+    consent = bool(data.get("consent", False))
+    raw_recipients = data.get("recipients", [])
+
     use_resend = bool(RESEND_API_KEY and FROM_EMAIL)
 
-    if not sender_name or not subject or not body.strip():
-        return error("Sender name, subject and body are required.")
-    if not use_resend and (not valid_email(gmail) or not gmail.endswith("@gmail.com") or not password):
-        return error("Enter valid @gmail.com and App Password, or setup Resend in Vercel.")
-    if len(body) > 100_000:
-        return error("Email body is too large.")
-    if not isinstance(incoming, list):
-        return error("Recipients must be a list.")
-    if data.get("consent_confirmed") is not True:
-        return error("Confirm recipients have permission to receive this email.")
-
-    recipients, seen, invalid = [], set(), 0
-    for item in incoming:
-        r = normalize_recipient(item)
-        if not r:
-            invalid += 1
-        elif r["email"] not in seen:
-            seen.add(r["email"])
-            recipients.append(r)
-
-    if not recipients:
-        return error("No valid recipients found.")
-    if len(recipients) > MAX_RECIPIENTS:
-        return error(f"Maximum {MAX_RECIPIENTS} unique recipients per batch.")
-
-    @stream_with_context
-    def generate():
-        total, sent, failed = len(recipients), 0, 0
-        yield event_line(
-            {
-                "type": "start",
-                "total": total,
-                "sent": 0,
-                "failed": 0,
-                "remaining": total,
-                "invalid_skipped": invalid,
-            }
-        )
-        try:
-            with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, total)) as pool:
-                if use_resend:
-                    jobs = {
-                        pool.submit(
-                            send_via_resend,
-                            r["email"],
-                            sender_name,
-                            subject,
-                            body,
-                            is_html,
-                            r,
-                        ): r
-                        for r in recipients
-                    }
-                else:
-                    jobs = {
-                        pool.submit(
-                            send_via_gmail,
-                            gmail,
-                            password,
-                            sender_name,
-                            subject,
-                            body,
-                            is_html,
-                            r,
-                        ): r
-                        for r in recipients
-                    }
-
-                for future in as_completed(jobs):
-                    r = jobs[future]
-                    try:
-                        future.result()
-                        sent += 1
-                        item = {
-                            "type": "progress",
-                            "recipient": r["email"],
-                            "result": "sent",
-                        }
-                    except Exception as exc:
-                        failed += 1
-                        item = {
-                            "type": "progress",
-                            "recipient": r["email"],
-                            "result": "failed",
-                            "error": str(exc)[:250],
-                        }
-                    item.update(
-                        {
-                            "total": total,
-                            "sent": sent,
-                            "failed": failed,
-                            "remaining": total - sent - failed,
-                        }
-                    )
-                    yield event_line(item)
-        except Exception as exc:
-            yield event_line({"type": "error", "message": f"Error: {str(exc)[:250]}"})
-            return
-
-        yield event_line(
-            {
-                "type": "complete",
-                "success": failed == 0,
-                "message": "Batch sending finished.",
-                "total": total,
-                "sent": sent,
-                "failed": failed,
-                "remaining": 0,
-            }
-        )
-
-    resp = Response(generate(), content_type="application/x-ndjson; charset=utf-8")
-    resp.headers["Cache-Control"] = "no-store, no-cache, no-transform"
-    resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["X-Accel-Buffering"] = "no"
-    return resp
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    if not consent:
+        return error("Please confirm recipient consent before sending.")
+    if not sender_name:
+        return error("Sender name is required.")
+    if not subject or not body:
+        return error("Subject and message body are required.")
+    if not use_resend:
+        if not valid_email(gmail):

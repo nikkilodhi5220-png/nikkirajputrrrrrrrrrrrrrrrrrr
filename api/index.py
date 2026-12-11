@@ -5,14 +5,13 @@ import json
 import hmac
 import html
 import time
-import uuid
 import smtplib
 import random
 import threading
 import urllib.request
 import urllib.error
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
+from datetime import timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, formatdate
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -165,12 +164,6 @@ def event_line(d):
     return json.dumps(d, ensure_ascii=False) + "\n"
 
 
-def generate_ref_code():
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
-    rand_part = uuid.uuid4().hex[:6].upper()
-    return f"REF-{date_part}-{rand_part}"
-
-
 def sanitize_html(raw_html: str) -> str:
     text = str(raw_html or "")
     if bleach is not None:
@@ -221,10 +214,7 @@ def normalize_recipient(item):
     if not valid_email(addr):
         return None
     local_part, _, _ = addr.partition("@")
-    out = {
-        "email": addr,
-        "ref_code": generate_ref_code(),
-    }
+    out = {"email": addr}
     for k in ("name", "hi", "hello", "thanks"):
         out[k] = clean(item.get(k, ""), 150)
     if not out["name"]:
@@ -240,35 +230,17 @@ def normalize_recipient(item):
 
 def personalize(v, r, is_html=False):
     res = apply_spintax(str(v or ""))
-    for k in ("hi", "hello", "thanks", "name", "email", "ref_code"):
+    for k in ("hi", "hello", "thanks", "name", "email"):
         val = r.get(k, "")
-        if is_html and k in ("name", "hi", "hello", "thanks", "email", "ref_code"):
+        if is_html and k in ("name", "hi", "hello", "thanks", "email"):
             val = html.escape(val)
         res = res.replace("{{" + k + "}}", val)
     return sanitize_html(res) if is_html else res
 
 
-def append_ref_footer(body, is_html, ref_code, raw_template):
-    safe_ref = html.escape(ref_code)
-    if "{{ref_code}}" in str(raw_template or ""):
-        return sanitize_html(body) if is_html else body
-    if is_html:
-        footer = (
-            '<div style="margin-top:16px;padding-top:8px;border-top:1px solid #e5e7eb;'
-            f'color:#666666;font-size:12px;">Ref: {safe_ref}</div>'
-        )
-        return sanitize_html(f"{body}\n{footer}")
-    return f"{body.rstrip()}\n\n---\nRef: {ref_code}"
-
-
 def send_via_resend(to_email, sender_name, subject, body, is_html, r):
     rendered_subject = clean(personalize(subject, r, is_html=False), 250)
-    rendered_body = append_ref_footer(
-        personalize(body, r, is_html=is_html),
-        is_html,
-        r["ref_code"],
-        body,
-    )
+    rendered_body = personalize(body, r, is_html=is_html)
     payload = {
         "from": f"{clean(sender_name, 100)} <{FROM_EMAIL}>",
         "to": [to_email],
@@ -311,14 +283,8 @@ def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
     msg["Reply-To"] = gmail_clean
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=domain)
-    msg["X-Entity-Ref-ID"] = r["ref_code"]
 
-    content = append_ref_footer(
-        personalize(body, r, is_html=is_html),
-        is_html,
-        r["ref_code"],
-        body,
-    )
+    content = personalize(body, r, is_html=is_html)
     if is_html:
         msg.set_content(html_to_text(content) or "Please view in an HTML-capable email client.")
         msg.add_alternative(content, subtype="html")
@@ -525,7 +491,6 @@ def send_batch():
                         item = {
                             "type": "progress",
                             "recipient": r["email"],
-                            "ref_code": r["ref_code"],
                             "result": "sent",
                         }
                     except Exception as exc:
@@ -536,7 +501,6 @@ def send_batch():
                         item = {
                             "type": "progress",
                             "recipient": r["email"],
-                            "ref_code": r["ref_code"],
                             "result": "failed",
                             "error": clean(str(exc), 200) or "Delivery failed.",
                         }

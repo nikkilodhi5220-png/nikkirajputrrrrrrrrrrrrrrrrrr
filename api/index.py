@@ -17,7 +17,6 @@ from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, formatdate
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import bleach
 from flask import (
     Flask,
     request,
@@ -29,6 +28,11 @@ from flask import (
     Response,
     stream_with_context,
 )
+
+try:
+    import bleach
+except ImportError:  # pragma: no cover
+    bleach = None
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 app = Flask(
@@ -52,20 +56,16 @@ if not LOGIN_PASSWORD:
     raise RuntimeError("Set LOGIN_PASSWORD in Vercel.")
 
 IS_VERCEL = bool(os.environ.get("VERCEL"))
+IS_HTTPS_DEFAULT = os.environ.get("FLASK_ENV") == "production" or IS_VERCEL
 
 app.secret_key = SESSION_SECRET
 app.config.update(
-    SESSION_COOKIE_SECURE=IS_VERCEL or request_is_https_default(),
+    SESSION_COOKIE_SECURE=IS_HTTPS_DEFAULT,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     MAX_CONTENT_LENGTH=1_000_000,
 )
-
-
-def request_is_https_default() -> bool:
-    return os.environ.get("FLASK_ENV") == "production" or bool(os.environ.get("VERCEL"))
-
 
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465
@@ -78,6 +78,11 @@ EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
 )
 SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
+DANGEROUS_TAG_RE = re.compile(
+    r"(?is)<\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*>.*?<\s*/\s*\1\s*>|<\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*/?\s*>"
+)
+EVENT_ATTR_RE = re.compile(r"""(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
+JS_URI_RE = re.compile(r"""(?i)(href|src)\s*=\s*["']?\s*javascript:[^"'>\s]*["']?""")
 
 ALLOWED_HTML_TAGS = [
     "p",
@@ -106,7 +111,6 @@ ALLOWED_HTML_ATTRS = {
     "div": ["style"],
 }
 
-# Simple in-memory login rate limiter per client IP
 _login_lock = threading.Lock()
 _login_failures: dict[str, list[float]] = {}
 MAX_LOGIN_ATTEMPTS = 8
@@ -168,13 +172,18 @@ def generate_ref_code():
 
 
 def sanitize_html(raw_html: str) -> str:
-    cleaned = bleach.clean(
-        str(raw_html or ""),
-        tags=ALLOWED_HTML_TAGS,
-        attributes=ALLOWED_HTML_ATTRS,
-        protocols=["http", "https", "mailto"],
-        strip=True,
-    )
+    text = str(raw_html or "")
+    if bleach is not None:
+        return bleach.clean(
+            text,
+            tags=ALLOWED_HTML_TAGS,
+            attributes=ALLOWED_HTML_ATTRS,
+            protocols=["http", "https", "mailto"],
+            strip=True,
+        ).strip()
+    cleaned = DANGEROUS_TAG_RE.sub("", text)
+    cleaned = EVENT_ATTR_RE.sub("", cleaned)
+    cleaned = JS_URI_RE.sub(r'\1="#"', cleaned)
     return cleaned.strip()
 
 
@@ -182,7 +191,10 @@ def html_to_text(v: str) -> str:
     sanitized = sanitize_html(v)
     with_breaks = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", sanitized)
     with_blocks = re.sub(r"(?i)</\s*(p|div|li|h[1-4]|blockquote)\s*>", "\n", with_breaks)
-    plain = bleach.clean(with_blocks, tags=[], attributes={}, strip=True)
+    if bleach is not None:
+        plain = bleach.clean(with_blocks, tags=[], attributes={}, strip=True)
+    else:
+        plain = re.sub(r"<[^>]*>", " ", with_blocks)
     unescaped = html.unescape(plain)
     collapsed_spaces = re.sub(r"[ \t]+", " ", unescaped)
     return re.sub(r"\n{3,}", "\n\n", collapsed_spaces).strip()
@@ -237,16 +249,16 @@ def personalize(v, r, is_html=False):
 
 
 def append_ref_footer(body, is_html, ref_code, raw_template):
+    safe_ref = html.escape(ref_code)
     if "{{ref_code}}" in str(raw_template or ""):
         return sanitize_html(body) if is_html else body
-    safe_ref = html.escape(ref_code)
     if is_html:
         footer = (
-            '<p style="margin-top:16px;color:#666666;font-size:12px;">'
-            f"Ref: {safe_ref}</p>"
+            '<div style="margin-top:16px;padding-top:8px;border-top:1px solid #e5e7eb;'
+            f'color:#666666;font-size:12px;">Ref: {safe_ref}</div>'
         )
         return sanitize_html(f"{body}\n{footer}")
-    return f"{body.rstrip()}\n\nRef: {ref_code}"
+    return f"{body.rstrip()}\n\n---\nRef: {ref_code}"
 
 
 def send_via_resend(to_email, sender_name, subject, body, is_html, r):

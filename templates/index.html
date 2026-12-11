@@ -68,7 +68,7 @@ h3{font-size:15px}.log{height:310px;overflow:auto;border:1px solid #e7ebf3;borde
         </label>
       </div>
       <div class="tip-box">
-        <strong>Personalization &amp; Reference Code:</strong> Supports <code>{{name}}</code>, <code>{{email}}</code>, <code>{{ref_code}}</code> (unique per recipient), and Spintax like <code>{Hi|Hello}</code>. If you do not include <code>{{ref_code}}</code>, a separate unique <code>Ref: REF-...</code> block is automatically added at the bottom of each email.
+        <strong>Personalization:</strong> Supports <code>{{name}}</code>, <code>{{email}}</code>, and Spintax like <code>{Hi|Hello}</code>.
       </div>
       <label>Message body
         <textarea id="body" name="body" rows="9" required placeholder="{Hi|Hello} {{name}},
@@ -122,7 +122,7 @@ another@example.com"></textarea>
       <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
       <h3>Activity log</h3>
       <div id="log" class="log" aria-live="polite"><p class="muted">Sending results will appear here.</p></div>
-      <p class="footnote">Sent means the mail server accepted the message for sending; each message includes a unique Reference ID.</p>
+      <p class="footnote">Sent means the mail server accepted the message for sending.</p>
     </section>
   </div>
 </main>
@@ -191,9 +191,8 @@ another@example.com"></textarea>
       logLine(`Started ${e.total} recipient(s).`);
     } else if (e.type === "progress") {
       const ok = e.result === "sent";
-      const refTag = e.ref_code ? ` [${e.ref_code}]` : "";
       logLine(
-        `${ok ? "Accepted" : "Failed"}: ${e.recipient || "Recipient"}${refTag}${e.error ? " — " + e.error : ""}`,
+        `${ok ? "Accepted" : "Failed"}: ${e.recipient || "Recipient"}${e.error ? " — " + e.error : ""}`,
         ok ? "success" : "failure"
       );
     } else if (e.type === "complete") {

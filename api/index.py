@@ -16,6 +16,8 @@ from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, formatdate
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import bleach
 from flask import (
     Flask,
     request,
@@ -49,14 +51,21 @@ if len(SESSION_SECRET) < 32:
 if not LOGIN_PASSWORD:
     raise RuntimeError("Set LOGIN_PASSWORD in Vercel.")
 
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+
 app.secret_key = SESSION_SECRET
 app.config.update(
-    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_SECURE=IS_VERCEL or request_is_https_default(),
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     MAX_CONTENT_LENGTH=1_000_000,
 )
+
+
+def request_is_https_default() -> bool:
+    return os.environ.get("FLASK_ENV") == "production" or bool(os.environ.get("VERCEL"))
+
 
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465
@@ -64,15 +73,72 @@ SMTP_TIMEOUT = 25
 RESEND_ENDPOINT = "https://api.resend.com/emails"
 MAX_RECIPIENTS = 25
 MAX_WORKERS = 2
+
 EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
 )
 SPINTAX_RE = re.compile(r"\{([^{}]+)\}")
-DANGEROUS_TAG_RE = re.compile(
-    r"(?is)<\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*>.*?<\s*/\s*\1\s*>|<\s*(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)[^>]*/?\s*>"
-)
-EVENT_ATTR_RE = re.compile(r"""(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
-JS_URI_RE = re.compile(r"""(?i)(href|src)\s*=\s*["']?\s*javascript:[^"'>\s]*["']?""")
+
+ALLOWED_HTML_TAGS = [
+    "p",
+    "br",
+    "strong",
+    "b",
+    "em",
+    "i",
+    "u",
+    "ul",
+    "ol",
+    "li",
+    "a",
+    "span",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "blockquote",
+]
+ALLOWED_HTML_ATTRS = {
+    "a": ["href", "title", "target", "rel"],
+    "span": ["style"],
+    "p": ["style"],
+    "div": ["style"],
+}
+
+# Simple in-memory login rate limiter per client IP
+_login_lock = threading.Lock()
+_login_failures: dict[str, list[float]] = {}
+MAX_LOGIN_ATTEMPTS = 8
+LOGIN_WINDOW_SECONDS = 300
+
+
+def _client_ip() -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64]
+    return (request.remote_addr or "unknown")[:64]
+
+
+def _is_login_rate_limited(ip: str) -> bool:
+    now = time.time()
+    with _login_lock:
+        attempts = [t for t in _login_failures.get(ip, []) if now - t < LOGIN_WINDOW_SECONDS]
+        _login_failures[ip] = attempts
+        return len(attempts) >= MAX_LOGIN_ATTEMPTS
+
+
+def _record_login_failure(ip: str) -> None:
+    now = time.time()
+    with _login_lock:
+        attempts = [t for t in _login_failures.get(ip, []) if now - t < LOGIN_WINDOW_SECONDS]
+        attempts.append(now)
+        _login_failures[ip] = attempts
+
+
+def _clear_login_failures(ip: str) -> None:
+    with _login_lock:
+        _login_failures.pop(ip, None)
 
 
 def clean(v, limit=250):
@@ -101,31 +167,34 @@ def generate_ref_code():
     return f"REF-{date_part}-{rand_part}"
 
 
-def sanitize_html(raw_html):
-    cleaned = DANGEROUS_TAG_RE.sub("", str(raw_html or ""))
-    cleaned = EVENT_ATTR_RE.sub("", cleaned)
-    cleaned = JS_URI_RE.sub(r'\1="#"', cleaned)
+def sanitize_html(raw_html: str) -> str:
+    cleaned = bleach.clean(
+        str(raw_html or ""),
+        tags=ALLOWED_HTML_TAGS,
+        attributes=ALLOWED_HTML_ATTRS,
+        protocols=["http", "https", "mailto"],
+        strip=True,
+    )
     return cleaned.strip()
 
 
-def html_to_text(v):
-    v = sanitize_html(v)
-    v = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", v)
-    v = re.sub(r"(?i)</\s*(p|div|li|h[1-6])\s*>", "\n", v)
-    v = re.sub(r"<[^>]*>", " ", v)
-    v = html.unescape(v)
-    v = re.sub(r"[ \t]+", " ", v)
-    v = re.sub(r"\n{3,}", "\n\n", v)
-    return v.strip()
+def html_to_text(v: str) -> str:
+    sanitized = sanitize_html(v)
+    with_breaks = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", sanitized)
+    with_blocks = re.sub(r"(?i)</\s*(p|div|li|h[1-4]|blockquote)\s*>", "\n", with_breaks)
+    plain = bleach.clean(with_blocks, tags=[], attributes={}, strip=True)
+    unescaped = html.unescape(plain)
+    collapsed_spaces = re.sub(r"[ \t]+", " ", unescaped)
+    return re.sub(r"\n{3,}", "\n\n", collapsed_spaces).strip()
 
 
-def apply_spintax(text):
+def apply_spintax(text: str) -> str:
     result = str(text or "")
     for _ in range(40):
         match = SPINTAX_RE.search(result)
         if not match:
             break
-        choices = [c.strip() for c in match.group(1).split("|")]
+        choices = [c.strip() for c in match.group(1).split("|") if c.strip() != ""]
         picked = random.choice(choices) if choices else ""
         result = result[: match.start()] + picked + result[match.end() :]
     return result.replace("{", "").replace("}", "")
@@ -161,7 +230,7 @@ def personalize(v, r, is_html=False):
     res = apply_spintax(str(v or ""))
     for k in ("hi", "hello", "thanks", "name", "email", "ref_code"):
         val = r.get(k, "")
-        if is_html and k in ("name", "hi", "hello", "thanks"):
+        if is_html and k in ("name", "hi", "hello", "thanks", "email", "ref_code"):
             val = html.escape(val)
         res = res.replace("{{" + k + "}}", val)
     return sanitize_html(res) if is_html else res
@@ -169,17 +238,15 @@ def personalize(v, r, is_html=False):
 
 def append_ref_footer(body, is_html, ref_code, raw_template):
     if "{{ref_code}}" in str(raw_template or ""):
-        return body
+        return sanitize_html(body) if is_html else body
     safe_ref = html.escape(ref_code)
     if is_html:
         footer = (
-            f'<p style="margin-top:16px;color:#666666;font-size:12px;">'
+            '<p style="margin-top:16px;color:#666666;font-size:12px;">'
             f"Ref: {safe_ref}</p>"
         )
-        if "</body>" in body.lower():
-            return re.sub(r"(?i)</body>", footer + "</body>", body, count=1)
-        return body + "\n" + footer
-    return f"{body.rstrip()}\n\nRef: {safe_ref}"
+        return sanitize_html(f"{body}\n{footer}")
+    return f"{body.rstrip()}\n\nRef: {ref_code}"
 
 
 def send_via_resend(to_email, sender_name, subject, body, is_html, r):
@@ -205,6 +272,7 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
         headers={
             "Authorization": f"Bearer {RESEND_API_KEY}",
             "Content-Type": "application/json",
+            "User-Agent": "SecureMailConsole/1.0",
         },
         method="POST",
     )
@@ -213,6 +281,8 @@ def send_via_resend(to_email, sender_name, subject, body, is_html, r):
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Resend delivery failed (HTTP {e.code}).")
+    except urllib.error.URLError:
+        raise RuntimeError("Network error while connecting to Resend API.")
 
 
 def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
@@ -229,6 +299,7 @@ def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
     msg["Reply-To"] = gmail_clean
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=domain)
+    msg["X-Entity-Ref-ID"] = r["ref_code"]
 
     content = append_ref_footer(
         personalize(body, r, is_html=is_html),
@@ -252,11 +323,24 @@ def send_via_gmail(gmail, password, sender_name, subject, body, is_html, r):
     return True
 
 
+@app.after_request
+def add_security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return resp
+
+
 @app.errorhandler(404)
 def not_found(e):
     if request.path.startswith("/send-batch") or request.path.startswith("/health"):
         return jsonify({"success": False, "message": "Not found"}), 404
     return redirect(url_for("home"))
+
+
+@app.errorhandler(413)
+def payload_too_large(e):
+    return jsonify({"success": False, "message": "Request payload is too large."}), 413
 
 
 @app.errorhandler(500)
@@ -272,8 +356,17 @@ def login():
         return redirect(url_for("home"))
     if request.method == "GET":
         return render_template("login.html", error=None)
-    if not hmac.compare_digest(str(request.form.get("password", "")), LOGIN_PASSWORD):
+
+    ip = _client_ip()
+    if _is_login_rate_limited(ip):
+        return render_template("login.html", error="Too many failed attempts. Wait a few minutes."), 429
+
+    submitted_pw = str(request.form.get("password", ""))
+    if not hmac.compare_digest(submitted_pw, LOGIN_PASSWORD):
+        _record_login_failure(ip)
         return render_template("login.html", error="Incorrect password."), 401
+
+    _clear_login_failures(ip)
     session.clear()
     session.permanent = True
     session["authenticated"] = True

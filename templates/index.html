@@ -68,14 +68,12 @@ h3{font-size:15px}.log{height:310px;overflow:auto;border:1px solid #e7ebf3;borde
         </label>
       </div>
       <div class="tip-box">
-        <strong>Personalization &amp; Anti-Spam:</strong> Supports <code>{{name}}</code>, <code>{{email}}</code>, <code>{{ref_code}}</code> (unique per email), and Spintax like <code>{Hi|Hello}</code>. If omitted, a unique Reference ID is auto-added.
+        <strong>Personalization &amp; Reference Code:</strong> Supports <code>{{name}}</code>, <code>{{email}}</code>, <code>{{ref_code}}</code> (unique per recipient), and Spintax like <code>{Hi|Hello}</code>. If you do not include <code>{{ref_code}}</code>, a separate unique <code>Ref: REF-...</code> block is automatically added at the bottom of each email.
       </div>
       <label>Message body
         <textarea id="body" name="body" rows="9" required placeholder="{Hi|Hello} {{name}},
 
-Write your message here.
-
-Ref: {{ref_code}}"></textarea>
+Write your message here."></textarea>
       </label>
       <label class="check">
         <input id="isHtml" name="is_html" type="checkbox">
